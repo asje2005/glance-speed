@@ -1,0 +1,93 @@
+name: Test
+
+# Runs the unit tests, then takes screenshots of each display on an iPhone SE
+# (3rd generation) simulator, which has the same 4.7-inch screen as the iPhone 8.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare Xcode and generator
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+
+      - name: Create an iPhone 8-sized simulator
+        run: |
+          set -euo pipefail
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x["platform"]=="iOS" and x["isAvailable"]]; print(sorted(r,key=lambda x:[int(p) for p in x["version"].split(".")])[-1]["identifier"])')
+          echo "Runtime: $RUNTIME"
+          SIM=$(xcrun simctl create "GlanceSpeed SE" "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation" "$RUNTIME")
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM"
+          xcrun simctl bootstatus "$SIM" -b
+
+      - name: Unit tests
+        run: |
+          set -euo pipefail
+          xcodebuild -project GlanceSpeed.xcodeproj -scheme GlanceSpeed -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO test
+
+      - name: Screenshots of each display
+        run: |
+          set -euo pipefail
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'GlanceSpeed.app' | head -n 1)
+          test -n "$APP"
+          xcrun simctl install "$SIM" "$APP"
+          mkdir -p shots
+          shot() {
+            name=$1; shift
+            xcrun simctl terminate "$SIM" com.asje2005.glancespeed >/dev/null 2>&1 || true
+            xcrun simctl launch "$SIM" com.asje2005.glancespeed "$@"
+            sleep 3
+            xcrun simctl io "$SIM" screenshot "shots/$name.png"
+          }
+          # 25.48 m/s is 57 mph; 31.39 m/s is 113 kph.
+          shot dash-57mph    -demoSpeed 25.48 -demoCourse 315 -display dash  -unit mph -mirror '<false/>'
+          shot dash-113kph   -demoSpeed 31.39 -demoCourse 90  -display dash  -unit kph -mirror '<false/>'
+          shot dash-mirror   -demoSpeed 25.48 -demoCourse 315 -display dash  -unit mph -mirror '<true/>'
+          shot gauge-57mph   -demoSpeed 25.48 -demoCourse 315 -display gauge -unit mph -mirror '<false/>'
+          shot gauge-113kph  -demoSpeed 31.39 -demoCourse 90  -display gauge -unit kph -mirror '<false/>'
+          shot drum-57mph    -demoSpeed 25.48 -demoCourse 315 -display drum  -unit mph -mirror '<false/>'
+          shot drum-113kph   -demoSpeed 31.39 -demoCourse 90  -display drum  -unit kph -mirror '<false/>'
+          ls -l shots
+
+      - name: Keep screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots/
+          if-no-files-found: ignore
+
+      - name: Check a Release device build (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild -project GlanceSpeed.xcodeproj -scheme GlanceSpeed -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/GlanceSpeed.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO archive
+          python3 scripts/check_archive.py "$RUNNER_TEMP/GlanceSpeed.xcarchive"

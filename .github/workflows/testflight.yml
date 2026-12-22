@@ -1,0 +1,131 @@
+name: TestFlight (internal)
+
+# Builds, signs and uploads GlanceSpeed for INTERNAL TestFlight testing only.
+# Nothing is sent for App Review or released on the App Store.
+# Start it from Actions > TestFlight (internal) > Run workflow, or by pushing a
+# tag that starts with "testflight-".
+#
+# Signing is automatic: Xcode uses the App Store Connect API key to make
+# certificates and profiles. Nothing secret is stored in this repo.
+#
+# Repository secrets (Settings > Secrets and variables > Actions), the same
+# values as ActiveSync's:
+#   ASC_KEY_ID       App Store Connect API key ID (Admin role)
+#   ASC_ISSUER_ID    App Store Connect issuer ID
+#   ASC_PRIVATE_KEY  Full text of the AuthKey_XXXX.p8 file, BEGIN/END lines included
+on:
+  workflow_dispatch:
+  push:
+    tags: ["testflight-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+env:
+  TEAM_ID: G8F3423HTX
+
+jobs:
+  testflight:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check Xcode and prepare generator
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          MAJOR=$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\).*/\1/p')
+          test "$MAJOR" -ge 26 || { echo "Need Xcode 26 or newer, found $MAJOR"; exit 1; }
+          command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Install App Store Connect API key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          missing=""
+          [ -n "${ASC_KEY_ID:-}" ] || missing="$missing ASC_KEY_ID"
+          [ -n "${ASC_ISSUER_ID:-}" ] || missing="$missing ASC_ISSUER_ID"
+          [ -n "${ASC_PRIVATE_KEY:-}" ] || missing="$missing ASC_PRIVATE_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing"
+            exit 1
+          fi
+          KEY_DIR="$RUNNER_TEMP/asc"
+          mkdir -p "$KEY_DIR"
+          KEY_PATH="$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY_PATH"
+          grep -q 'BEGIN PRIVATE KEY' "$KEY_PATH" || { echo "::error::ASC_PRIVATE_KEY must be the full .p8 text"; exit 1; }
+          {
+            echo "ASC_KEY_PATH=$KEY_PATH"
+            echo "ASC_KEY_ID=$ASC_KEY_ID"
+            echo "ASC_ISSUER_ID=$ASC_ISSUER_ID"
+          } >> "$GITHUB_ENV"
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive (automatic signing)
+        run: |
+          set -euo pipefail
+          # Run numbers only go up, so every upload gets a new build number.
+          BUILD_NUMBER=$GITHUB_RUN_NUMBER
+          echo "Build number: $BUILD_NUMBER"
+          xcodebuild -project GlanceSpeed.xcodeproj \
+            -scheme GlanceSpeed -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/GlanceSpeed.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            archive
+          python3 scripts/check_archive.py "$RUNNER_TEMP/GlanceSpeed.xcarchive"
+
+      - name: Export and upload to App Store Connect (TestFlight)
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>testFlightInternalTestingOnly</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/GlanceSpeed.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          echo "Uploaded. Processing in App Store Connect usually takes 5-30 minutes."
+
+      - name: Remove API key from runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/export.plist"
