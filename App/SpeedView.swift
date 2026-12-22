@@ -116,6 +116,7 @@ struct SpeedView: View {
                 Label(style.name, systemImage: "rectangle.on.rectangle")
             }
             .buttonStyle(.bordered)
+            .tint(.white)
 
             Button {
                 mirror.toggle()

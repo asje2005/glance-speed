@@ -56,13 +56,17 @@ jobs:
           set -euo pipefail
           APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'GlanceSpeed.app' | head -n 1)
           test -n "$APP"
+          # Restart so nothing left from the tests can cover the screenshots.
+          xcrun simctl shutdown "$SIM"
+          xcrun simctl boot "$SIM"
+          xcrun simctl bootstatus "$SIM" -b
           xcrun simctl install "$SIM" "$APP"
           mkdir -p shots
           shot() {
             name=$1; shift
             xcrun simctl terminate "$SIM" com.asje2005.glancespeed >/dev/null 2>&1 || true
             xcrun simctl launch "$SIM" com.asje2005.glancespeed "$@"
-            sleep 3
+            sleep 4
             xcrun simctl io "$SIM" screenshot "shots/$name.png"
           }
           # 25.48 m/s is 57 mph; 31.39 m/s is 113 kph.

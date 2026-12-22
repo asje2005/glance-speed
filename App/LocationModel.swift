@@ -32,6 +32,8 @@ final class LocationModel: NSObject, ObservableObject {
 
     func start() {
         running = true
+        // The unit tests launch the app too; don't ask for location there.
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         switch manager.authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
@@ -88,6 +90,7 @@ final class LocationModel: NSObject, ObservableObject {
     }
 
     fileprivate func updateAuthorization() {
+        guard !frozenReading else { return }
         authorization = manager.authorizationStatus
         preciseLocation = manager.accuracyAuthorization == .fullAccuracy
         if running, authorization == .authorizedWhenInUse || authorization == .authorizedAlways {
