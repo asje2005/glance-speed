@@ -15,6 +15,12 @@ name: TestFlight (internal)
 #   ASC_PRIVATE_KEY  Full text of the AuthKey_XXXX.p8 file, BEGIN/END lines included
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Mac to build on (try macos-15-intel if macos-26 waits too long)"
+        type: choice
+        options: [macos-26, macos-15-intel, macos-15]
+        default: macos-26
   push:
     tags: ["testflight-*"]
 
@@ -30,7 +36,7 @@ env:
 
 jobs:
   testflight:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 40
     defaults:
       run:
@@ -44,6 +50,9 @@ jobs:
       - name: Check Xcode and prepare generator
         run: |
           set -euo pipefail
+          # Use the newest Xcode 26 on this Mac, since uploads need the iOS 26 SDK.
+          NEWEST=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1 || true)
+          if [ -n "$NEWEST" ]; then sudo xcode-select -s "$NEWEST/Contents/Developer"; fi
           xcodebuild -version
           MAJOR=$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\).*/\1/p')
           test "$MAJOR" -ge 26 || { echo "Need Xcode 26 or newer, found $MAJOR"; exit 1; }
