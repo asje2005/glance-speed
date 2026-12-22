@@ -74,6 +74,12 @@ jobs:
           shot drum-57mph    -demoSpeed 25.48 -demoCourse 315 -display drum  -unit mph -mirror '<false/>'
           shot drum-113kph   -demoSpeed 31.39 -demoCourse 90  -display drum  -unit kph -mirror '<false/>'
           ls -l shots
+          # Small copies in the log, for reviewers who can't download the artifact.
+          mkdir -p shots/small
+          for f in shots/*.png; do
+            sips -Z 480 -s format jpeg -s formatOptions 60 "$f" --out "shots/small/$(basename "$f" .png).jpg" >/dev/null
+            echo "SHOT $(basename "$f" .png) $(base64 -i "shots/small/$(basename "$f" .png).jpg" | tr -d '\n')"
+          done
 
       - name: Keep screenshots
         if: always()
